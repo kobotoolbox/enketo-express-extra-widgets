@@ -40,7 +40,11 @@ command -v git >/dev/null || { err 'git is not installed'; exit 1; }
 info "Fetching release tags from $ENKETO_REPO ..."
 # The monorepo also carries legacy per-package tags (enketo-core/x.y.z, ...);
 # only the plain x.y.z tags correspond to published Docker images.
-mapfile -t tags < <(
+# Not `mapfile`: macOS ships bash 3.2, which doesn't have it.
+tags=()
+while IFS= read -r t; do
+    tags+=("$t")
+done < <(
     git ls-remote --tags --refs "$ENKETO_REPO" \
         | sed 's|.*refs/tags/||' \
         | grep -E '^[0-9]+\.[0-9]+\.[0-9]+([.-].*)?$' \
@@ -52,7 +56,9 @@ mapfile -t tags < <(
 echo
 bold 'Which Enketo version should the image be based on?'
 PS3=$'\nEnter a number: '
-select choice in main "${tags[@]}" 'Other (type a tag)'; do
+# The ${tags[@]+...} form avoids an "unbound variable" error on bash < 4.4 when
+# the list is empty.
+select choice in main ${tags[@]+"${tags[@]}"} 'Other (type a tag)'; do
     case "$choice" in
         '') echo 'Invalid choice, try again.' ;;
         'Other (type a tag)')
@@ -95,6 +101,9 @@ if confirm 'Build without cache (--no-cache)?' n; then
 fi
 # Always refresh the base image: `main` (and re-published tags) move
 build_args+=(--pull)
+# Builders using the docker-container driver don't store the result locally
+# unless told to, and `docker push` would then fail.
+build_args+=(--load)
 for t in "${build_tags[@]}"; do
     build_args+=(--tag "$t")
 done
@@ -112,8 +121,9 @@ confirm 'Proceed?' y || { echo 'Aborted.'; exit 0; }
 
 info 'Building ...'
 # Override only the first FROM line, feeding the result through stdin so the
-# Dockerfile on disk stays untouched.
-sed "0,/^FROM .*/s||FROM $base|" Dockerfile \
+# Dockerfile on disk stays untouched. (awk, because the equivalent sed
+# expression is GNU-only and fails on macOS.)
+awk -v b="$base" '!d && /^FROM /{print "FROM " b; d=1; next} 1' Dockerfile \
     | docker build "${build_args[@]}" --file - .
 
 info 'Build complete:'
